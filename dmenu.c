@@ -224,11 +224,44 @@ static int drawitem(struct item *item, int x, int y, int w)
 	return r;
 }
 
+/* Keep the caret in view without changing the query used for matching. */
+static void drawinput(int x, int w)
+{
+	static size_t offset;
+	size_t start = cursor, prev;
+	int pad = MIN(lrpad / 2, MAX(0, w - 2)), room = MAX(0, w - pad - 2);
+	int before = 0, after = textw(text + cursor) - lrpad, cw, fh = drw->fonts->h;
+	char saved;
+
+	while (start)
+	{
+		for (prev = start - 1; prev && (text[prev] & 0xc0) == 0x80; prev--);
+		saved = text[start];
+		text[start] = '\0';
+		cw = textw(text + prev) - lrpad;
+		text[start] = saved;
+		/* Scroll back past the old left edge only to fill otherwise empty space. */
+		if (cw > room - before || (start <= offset && after > room - before - cw))
+			break;
+		before += cw;
+		start = prev;
+	}
+	offset = start;
+	/* Draw each side separately so right-side ellipsizing cannot hide the caret's prefix. */
+	saved = text[cursor];
+	text[cursor] = '\0';
+	drw_text(drw, x + pad, 0, before, bh, 0, text + start, 0);
+	text[cursor] = saved;
+	drw_text(drw, x + pad + before, 0, w - pad - before, bh, 0, text + cursor, 0);
+	if (w >= 2)
+		drw_rect(drw, x + pad + before, 2 + MAX(0, bh - fh) / 2, 2,
+			MAX(0, MIN(fh - 4, bh - 4)), 1, 0);
+}
+
 static void drawmenu(void)
 {
-	int curpos;
 	struct item *item;
-	int x = 0, y = 0, fh = drw->fonts->h, w;
+	int x = 0, y = 0, w;
 
 	drw_setscheme(drw, scheme[SchemeNorm]);
 	drw_rect(drw, 0, 0, mw, mh, 1, 1);
@@ -241,14 +274,7 @@ static void drawmenu(void)
 	/* draw input field */
 	w = (lines || !matches) ? mw - x - numbersw : inputw;
 	drw_setscheme(drw, scheme[SchemeNorm]);
-	drw_text(drw, x, 0, w, bh, lrpad / 2, text, 0);
-
-	curpos = textw(text) - textw(&text[cursor]);
-	if ((curpos += lrpad / 2 - 1) >= 0 && curpos + 2 <= w)
-	{
-		drw_setscheme(drw, scheme[SchemeNorm]);
-		drw_rect(drw, x + curpos, 2 + MAX(0, bh - fh) / 2, 2, MAX(0, MIN(fh - 4, bh - 4)), 1, 0);
-	}
+	drawinput(x, w);
 
 	if (lines > 0)
 	{
@@ -280,7 +306,8 @@ static void drawmenu(void)
 		}
 	}
 	drw_setscheme(drw, scheme[SchemeNorm]);
-	drw_text(drw, mw - numbersw, 0, numbersw, bh, lrpad / 2, numbers, 0);
+	w = MIN(numbersw, textw(numbers));
+	drw_text(drw, mw - w, 0, w, bh, lrpad / 2, numbers, 0);
 	drw_map(drw, win, 0, 0, mw, mh);
 }
 
@@ -1023,7 +1050,8 @@ static void run(void)
 
 static void setup(void)
 {
-	int x, y, i, j;
+	int x, y, i, j, digitw = 0;
+	char digit[] = "0";
 	unsigned int du;
 	XSetWindowAttributes swa;
 	XIM xim;
@@ -1121,8 +1149,14 @@ static void setup(void)
 			mw = wa.width - 2 * border_width;
 		}
 	}
-	snprintf(numbers, sizeof numbers, "%zu/%zu", itemcount, itemcount);
-	numbersw = MIN(textw(numbers), mw);
+	/* Reserve the widest possible numerator, including for proportional fonts. */
+	for (digit[0] = '0'; digit[0] <= '9'; digit[0]++)
+	{
+		int w = textw(digit) - lrpad;
+		digitw = MAX(digitw, w);
+	}
+	snprintf(numbers, sizeof numbers, "/%zu", itemcount);
+	numbersw = MIN(mw, textw(numbers) + (long long)(strlen(numbers) - 1) * digitw);
 	promptw = MIN(promptw, mw - numbersw);
 	columns = MAX(1, MIN(columns, (unsigned int)(mw - promptw)));
 	inputw = MIN(inputw, (mw - promptw - numbersw) / 3);
